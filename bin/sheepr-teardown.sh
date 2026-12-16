@@ -15,8 +15,9 @@
 # Evidence required, by delivery mode:
 #
 #   pr      a pull request for this branch that is either merged AT THIS
-#           COMMIT, or open with nothing left unpushed. A closed unmerged
+#   stack   COMMIT, or open with nothing left unpushed. A closed unmerged
 #           pull request is refused: abandoning work is the captain's call.
+#           A stack task is also taken out of its stack in tasks/.stacks.
 #   branch  an upstream on the remote with nothing unpushed.
 #   local   at least one commit the base branch does not have.
 #
@@ -90,14 +91,14 @@ if [ "$FORCE" = 0 ]; then
     || refuse "the worktree has $dirty uncommitted change(s); commit or discard them first"
 
   case "$DELIVERY" in
-    pr)
+    pr|stack)
       [ "$(printf '%s' "$STATUS_JSON" | jq -r '.pr_lookup')" = true ] \
-        || refuse "delivery is 'pr' but pull requests could not be looked up (is gh installed and authenticated?)"
+        || refuse "delivery is '$DELIVERY' but pull requests could not be looked up (is gh installed and authenticated?)"
 
       pr_state=$(field '.pr.state // ""')
       pr_url=$(field '.pr.url // ""')
       [ -n "$pr_state" ] \
-        || refuse "delivery is 'pr' but no pull request was found for $BRANCH"
+        || refuse "delivery is '$DELIVERY' but no pull request was found for $BRANCH"
 
       unpushed=$(field '.unpushed // 0')
       case "$pr_state" in
@@ -181,5 +182,13 @@ git -C "$REPO" worktree prune 2>/dev/null || true
 ARCHIVE="$SHEEPR_TASKS/.archive"
 mkdir -p "$ARCHIVE"
 mv "$(sheepr_task_dir "$ID")" "$ARCHIVE/$ID-$(sheepr_now)"
+
+# A task gone from the fleet is gone from its stack, so the task above it
+# stacks onto what is below.
+for f in "$SHEEPR_TASKS"/.stacks/*; do
+  [ -f "$f" ] && grep -qxF "task=$ID" "$f" || continue
+  grep -vxF "task=$ID" "$f" >"$f.tmp.$$" ; mv -f "$f.tmp.$$" "$f"
+  printf 'left the stack in %s\n' "$f"
+done
 
 printf 'torn down %s (archived)\n' "$ID"

@@ -5,7 +5,7 @@
 #   sheepr-send.sh <task-id> <text> [--resolve <key>]
 #   sheepr-send.sh <task-id> --keys <key> [<key>...]
 #   sheepr-send.sh <task-id> --budget <tokens>
-#   sheepr-send.sh <task-id> --reopen <fix-brief>
+#   sheepr-send.sh <task-id> --reopen <fix-brief> [--conflict]
 #   sheepr-send.sh <task-id> --approve-plan
 #   sheepr-send.sh <task-id> --revise-plan <text>
 #   sheepr-send.sh <task-id> --reviewer <text> | --keys <key>... | --budget <tokens>
@@ -28,6 +28,12 @@
 # tells the worker to carry it out. The plan is the one the captain approved
 # after a review; the worker's next done wakes, and is offered a review,
 # like the first.
+#
+# For a `stack` task the worktree copy gains a "Committing this fix" section:
+# one `git commit --fixup=<sha>` per finding, never rebase, autosquash or
+# push, rerun the gate, then done. bin/sheepr-stack.sh squash folds the
+# fixups in. --conflict leaves that section out: it marks a resolve-the-
+# conflict plan written by bin/sheepr-stack.sh, which asks for a rebase.
 #
 # --approve-plan and --revise-plan answer the `plan` question of a task
 # spawned with --plan, after the captain read its ./plan.md. Each resolves
@@ -102,7 +108,9 @@ fi
 # --- reopen mode: send a finished worker a fix plan --------------------------
 
 if [ "$1" = "--reopen" ]; then
-  [ $# -eq 2 ] || die "usage: sheepr-send.sh <task-id> --reopen <fix-brief>"
+  CONFLICT=0
+  if [ $# -eq 3 ] && [ "$3" = --conflict ]; then CONFLICT=1; set -- "$1" "$2"; fi
+  [ $# -eq 2 ] || die "usage: sheepr-send.sh <task-id> --reopen <fix-brief> [--conflict]"
   PLAN=$2
   [ -f "$PLAN" ] || die "fix brief not found: $PLAN"
   [ -s "$PLAN" ] || die "fix brief is empty: $PLAN"
@@ -123,6 +131,23 @@ if [ "$1" = "--reopen" ]; then
   n=$(( $(grep -c '^reopened|' "$(sheepr_status_file "$ID")" 2>/dev/null || true) + 1 ))
   cp "$PLAN" "$TASK_DIR/fix-$n.md" || die "could not store the fix brief in $TASK_DIR"
   cp "$PLAN" "$WORKTREE/fix-brief.md" || die "could not write the fix brief into $WORKTREE"
+  if [ "$CONFLICT" = 0 ] && [ "$(sheepr_meta_get "$ID" delivery 2>/dev/null)" = stack ]; then
+    cat >>"$WORKTREE/fix-brief.md" <<'FIXUP'
+
+---
+
+## Committing this fix (stack delivery)
+
+This branch sits in a stack of pull requests, so its history is rewritten
+only by the supervisor.
+
+- Make one `git commit --fixup=<sha>` per finding, where <sha> is the commit
+  on this branch the finding is about.
+- Never rebase, never autosquash, never push.
+- Run the gate again, then write done with the final commit subject and
+  `gate: ok`.
+FIXUP
+  fi
   EXCLUDE=$(git -C "$WORKTREE" rev-parse --git-path info/exclude 2>/dev/null)
   if [ -n "$EXCLUDE" ]; then
     case "$EXCLUDE" in /*) ;; *) EXCLUDE="$WORKTREE/$EXCLUDE" ;; esac

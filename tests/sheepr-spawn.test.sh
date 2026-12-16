@@ -37,6 +37,14 @@ is "$rc" '1' 'a complete line is still refused when the brief file is missing'
 case "$out" in *'brief file not found'*) ok 'and it is refused for the brief, not for the parse' ;;
   *) fail 'and it is refused for the brief, not for the parse' "got: $out" ;; esac
 
+# --- delivery ---------------------------------------------------------------------
+
+out=$(run_bounded 5 spawn "$SHEEPR_ROOT" t1 --kind claude --delivery stack --brief /nonexistent/brief.md); rc=$?
+case "$out" in *'brief file not found'*) ok 'stack is a delivery mode' ;; *) fail 'stack is a delivery mode' "got: $out" ;; esac
+out=$(run_bounded 5 spawn "$SHEEPR_ROOT" t1 --kind claude --delivery pigeon --brief /nonexistent/brief.md); rc=$?
+case "$out" in *"unknown --delivery 'pigeon' (pr, branch, local, or stack)"*) ok 'an unknown delivery is refused' ;;
+  *) fail 'an unknown delivery is refused' "got: $out" ;; esac
+
 # --- model, budget and route ---------------------------------------------
 #
 # Each is checked before anything touches herdr, so a bad value never leaves a

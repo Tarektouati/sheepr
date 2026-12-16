@@ -163,6 +163,30 @@ case "$prompt" in *"SHEEPR-REVIEW-DONE-$nonce"*) fail 'the prompt never holds th
 out=$(review start r1 --kind claude); rc=$?
 is "$rc" '1' 'a second review while one is open is refused'
 
+# --- start: stack delivery ------------------------------------------------------
+#
+# A stack task's PR is in meta, not in its done line, and a task not yet in
+# its stack has none.
+
+sd=$(mktask rs stack)
+printf 'done|2||Add the thing gate: ok\n' >>"$sd/status"
+agent sheepr-rs idle
+out=$(review start rs --kind claude); rc=$?
+is "$rc" '1' 'a stack task not yet in its stack is refused'
+case "$out" in *'sheepr-stack.sh add rs'*) ok 'and the refusal says to add it first' ;; *) fail 'and the refusal says to add it first' "got: $out" ;; esac
+printf 'pr=https://github.com/o/r/pull/7\n' >>"$sd/meta"
+out=$(review start rs --kind claude); rc=$?
+is "$rc" '0' 'a stack task in its stack is reviewed'
+is "$(sheepr_meta_get rs review_target)" 'https://github.com/o/r/pull/7' 'against the PR in meta'
+review abandon rs >/dev/null
+
+# mktask wiped the earlier task; make it again for what follows.
+d=$(mktask r1 pr)
+printf 'done|2||PR is up https://github.com/o/r/pull/5\n' >>"$d/status"
+agent sheepr-r1 idle
+review start r1 --kind claude --model claude-sonnet-5-5 --budget 30 --route review >/dev/null
+nonce=$(sheepr_meta_get r1 review_started)
+
 # --- the sentinel wakes once ------------------------------------------------
 
 # The fold's done was woken for before the review.

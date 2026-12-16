@@ -178,6 +178,22 @@ jq -c '.pr_lookup = false' "$FAKE_FLOCK_JSON" >"$FAKE_FLOCK_JSON.tmp" \
   && mv "$FAKE_FLOCK_JSON.tmp" "$FAKE_FLOCK_JSON"
 refused nogh 'could not be looked up' 'pr delivery is refused when pull requests cannot be read'
 
+# --- stack delivery ------------------------------------------------------------
+#
+# A stack task proves itself like a pr task, and leaves its stack.
+
+wt=$(make_task stacked stack)
+mkdir -p "$SHEEPR_HOME/tasks/.stacks"
+printf 'repo=/r\nremote=origin\nbase=main\ntask=stacked\ntask=above\n' >"$SHEEPR_HOME/tasks/.stacks/r-1"
+flock_doc "$(flock_row "$wt" sheepr/stacked "$(pr OPEN false ' | .unpushed = 2')")"
+refused stacked 'not pushed' 'a stack task with unpushed commits is refused'
+flock_doc "$(flock_row "$wt" sheepr/stacked "$(pr MERGED true)")"
+accepted stacked 'is merged at this commit' 'a stack task merged at this commit succeeds'
+is "$(cat "$SHEEPR_HOME/tasks/.stacks/r-1")" 'repo=/r
+remote=origin
+base=main
+task=above' 'and it leaves its stack, the task above it staying'
+
 # --- force ------------------------------------------------------------------
 
 wt=$(make_task discard local)

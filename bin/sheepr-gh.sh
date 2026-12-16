@@ -52,3 +52,16 @@ sheepr_gh_api_paginate() {  # <path> <jq>
 sheepr_gh_post_review() {  # <owner/repo> <number> <payload-file>
   gh api "repos/$1/pulls/$2/reviews" -X POST --input "$3" 2>&1
 }
+
+# --- issues ---------------------------------------------------------------------
+
+# One issue, as JSON, read from the repository at <repo> (gh finds the
+# GitHub repository from its remote). On failure prints gh's error instead.
+sheepr_gh_issue() {  # <repo-path> <number>
+  local err out rc
+  err=$(mktemp "${TMPDIR:-/tmp}/sheepr-gh-XXXXXX") || return 1
+  out=$(cd "$1" 2>/dev/null && gh issue view "$2" --json number,title,body,comments,url 2>"$err"); rc=$?
+  if [ "$rc" = 0 ]; then printf '%s\n' "$out"; else cat "$err"; fi
+  rm -f "$err"
+  return "$rc"
+}

@@ -150,6 +150,31 @@ sheepr_lock_holder() {  # <lock-path>
   printf '%s' "$held"
 }
 
+# --- a bounded run ----------------------------------------------------------
+
+# Run <command...> with its output in <out-file>, for at most <seconds>.
+# Return the command's exit code, or 124 when it was still running at the
+# bound and was killed. There is no `timeout` binary on macOS, so the wall
+# clock is kept here.
+sheepr_run_bounded() {  # <seconds> <out-file> <command...>
+  local limit=$1 out=$2 pid waited=0
+  shift 2
+  "$@" >"$out" 2>&1 &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$waited" -ge "$limit" ]; then
+      # Children first: a test runner left behind keeps burning a core.
+      pkill -9 -P "$pid" 2>/dev/null
+      kill -9 "$pid" 2>/dev/null
+      wait "$pid" 2>/dev/null
+      return 124
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  wait "$pid"
+}
+
 sheepr_now() { date +%s; }
 
 sheepr_ensure_home() {

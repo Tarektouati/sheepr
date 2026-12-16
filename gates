@@ -1,0 +1,27 @@
+# gates - the check a repository's work must pass before it is done.
+#
+# Read by bin/sheepr-gate.sh. The captain owns this file: edit it freely.
+#
+# One rule per line, three columns separated by `|`:
+#
+#   name       the rule's name, recorded in the task's meta as `gate`.
+#              Letters, digits, `-` and `_`.
+#   repo-glob  a shell glob matched against the repository's absolute path,
+#              e.g. `*/made` or `/Users/me/work/*`.
+#   command    everything after the second `|`, verbatim: pipes, `;`, `&&`
+#              and `#` are all part of it. It runs with `bash -c` from the
+#              root of the task's worktree, and passes when it exits 0.
+#
+# Only a line whose first non-blank character is `#` is a comment; a `#`
+# later in a line belongs to the command. Blank lines are ignored. Rules are
+# tried top to bottom and the FIRST match wins.
+#
+# A repository that matches no rule has no gate. That is not a refusal: the
+# worker's brief says so, its done line says `gate: none`, and the supervisor
+# tells the captain.
+#
+# Example, kept commented out:
+#
+# go-made | */made | test -z "$(gofmt -l .)" && go vet ./... && golangci-lint run && go test ./...
+
+# name | repo-glob | command

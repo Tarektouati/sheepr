@@ -20,6 +20,9 @@
 #     guessing how finished work reaches a human is never recoverable.
 #   - when the brief still contains a {{placeholder}}.
 #   - when the task id is already in use, including by a spawn still running.
+#   - when the `gates` file is malformed (bin/sheepr-gate.sh). A repository
+#     that matches no gate is not refused: the brief says no gate is
+#     configured, and meta records gate=none.
 #   - when flock is missing or cannot read the repository. Spawn records the
 #     base branch flock detects as `base` in meta (origin/<base> when the
 #     remote has it), so a later review diffs the branch against it without
@@ -138,6 +141,15 @@ FLOCK_JSON=$(sheepr_flock_status "$REPO") \
 BASE=$(printf '%s' "$FLOCK_JSON" | jq -r '.base_ref // .base // empty' 2>/dev/null)
 [ -n "$BASE" ] || die "flock reported no base branch for $REPO"
 
+# The gate the worker must pass before done. Looked up before the id is
+# claimed, so a broken gates file claims nothing.
+GATE_OUT=$(bash "$SHEEPR_ROOT/bin/sheepr-gate.sh" --repo "$REPO" 2>&1); rc=$?
+case "$rc" in
+  0) GATE_NAME=${GATE_OUT%%$'\t'*}; GATE_CMD=${GATE_OUT#*$'\t'} ;;
+  3) GATE_NAME=none; GATE_CMD='' ;;
+  *) die "the gates file could not be read: $GATE_OUT" ;;
+esac
+
 # --- claim the id -----------------------------------------------------------
 #
 # mkdir without -p is atomic and fails when the directory exists, so exactly
@@ -184,6 +196,7 @@ sheepr_meta_set "$ID" delivery "$DELIVERY"
 [ -z "$ROUTE" ] || sheepr_meta_set "$ID" route "$ROUTE"
 sheepr_meta_set "$ID" branch "$BRANCH"
 sheepr_meta_set "$ID" base "$BASE"
+sheepr_meta_set "$ID" gate "$GATE_NAME"
 sheepr_meta_set "$ID" created "$(sheepr_now)"
 
 # --- the brief --------------------------------------------------------------
@@ -193,6 +206,18 @@ case "$DELIVERY" in
   branch) EVIDENCE='Push the branch with `git push -u origin '"$BRANCH"'` and put the branch name in the done line.' ;;
   local)  EVIDENCE='Commit your work on this branch and leave it unpushed. Put the final commit subject in the done line.' ;;
 esac
+
+if [ -n "$GATE_CMD" ]; then
+  GATE_SECTION="Before you write done, run the gate from the root of your worktree and
+see it pass:
+
+    $GATE_CMD
+
+If it fails, fix the cause and run it again. Put \`gate: ok\` in the done line."
+else
+  GATE_SECTION="No gate is configured for this repository. Run the project's own tests
+if it has any, and put \`gate: none\` in the done line."
+fi
 
 # The brief lives inside the worktree so the doorbell can stay a fixed "./brief.md"
 # for every agent kind. Exclude it locally so it never shows up as an untracked
@@ -259,6 +284,10 @@ Rules:
   fourth field. Either one is the answer. Resume as soon as you have it, and
   do not ask again unless the answer is genuinely unusable.
 
+## Gate
+
+$GATE_SECTION
+
 ## Delivery
 
 This task ships as: **$DELIVERY**
@@ -299,6 +328,7 @@ printf '  route     %s\n' "${ROUTE:-none}"
 printf '  delivery  %s\n' "$DELIVERY"
 printf '  branch    %s\n' "$BRANCH"
 printf '  base      %s\n' "$BASE"
+printf '  gate      %s\n' "$GATE_NAME"
 printf '  worktree  %s\n' "$WORKTREE"
 printf '  workspace %s (pane %s)\n' "$WS" "$PANE"
 printf '  status    %s\n' "$STATUS"

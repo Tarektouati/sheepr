@@ -265,6 +265,34 @@ is "$rc" '1' 'a malformed gates file refuses the spawn'
 [ -e "$SHEEPR_HOME/tasks/brokengate" ] && fail 'and claims no id' || ok 'and claims no id'
 rm -f "$SHEEPR_GATES"; unset SHEEPR_GATES
 
+# --- the plan phase -------------------------------------------------------------
+
+stub_spawn_plan() {  # <id> <brief>
+  env PATH="$STUB:$PATH" HERDR_ENV=1 STUB_DIR="$STUB" SHEEPR_HOME="$SHEEPR_HOME" \
+    SHEEPR_FLOCK="$SHEEPR_FLOCK" FAKE_FLOCK_JSON="${FAKE_FLOCK_JSON:-}" \
+    "$SHEEPR_ROOT/bin/sheepr-spawn.sh" "$REPO" "$1" --kind claude --delivery local --brief "$2" --plan 2>&1
+}
+out=$(run_bounded 10 stub_spawn_plan planned "$SHEEPR_HOME/gated.md"); rc=$?
+is "$rc" '0' 'a spawn with --plan succeeds'
+wt="$STUB/wt-sheepr-planned"
+grep -qF '## Plan first' "$wt/brief.md" && ok 'the brief starts with a plan phase' \
+  || fail 'the brief starts with a plan phase' "$(cat "$wt/brief.md")"
+grep -qF "|plan|plan ready in ./plan.md\\n' question \"\$(date +%s)\" >> $SHEEPR_HOME/tasks/planned/status" "$wt/brief.md" \
+  && ok 'and gives the exact plan question, aimed at its status log' \
+  || fail 'and gives the exact plan question, aimed at its status log' "$(grep -F 'plan ready' "$wt/brief.md")"
+grep -qF '@STATUS@' "$wt/brief.md" && fail 'no template marker is left in the brief' || ok 'no template marker is left in the brief'
+is "$(grep '^plan=' "$SHEEPR_HOME/tasks/planned/meta")" 'plan=1' 'meta records plan=1'
+is "$(grep '^spawn_head=' "$SHEEPR_HOME/tasks/planned/meta")" "spawn_head=$(git -C "$wt" rev-parse HEAD)" \
+  'and the worktree HEAD at spawn'
+: >"$wt/plan.md"
+is "$(git -C "$wt" status --porcelain)" '' 'plan.md is excluded from git, like brief.md'
+
+wt="$STUB/wt-sheepr-gated"
+grep -qF '## Plan first' "$wt/brief.md" && fail 'without --plan there is no plan phase' || ok 'without --plan there is no plan phase'
+grep -q '^plan=' "$SHEEPR_HOME/tasks/gated/meta" && fail 'and no plan in meta' || ok 'and no plan in meta'
+grep -q '^spawn_head=' "$SHEEPR_HOME/tasks/gated/meta" && ok 'spawn_head is recorded for every task' \
+  || fail 'spawn_head is recorded for every task'
+
 leftover=$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'sheepr-brief-*' -newer "$REPO/a.txt" 2>/dev/null | head -3)
 is "$leftover" '' 'no brief snapshot is left behind in the temp directory'
 

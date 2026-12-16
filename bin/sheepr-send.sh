@@ -6,6 +6,8 @@
 #   sheepr-send.sh <task-id> --keys <key> [<key>...]
 #   sheepr-send.sh <task-id> --budget <tokens>
 #   sheepr-send.sh <task-id> --reopen <fix-brief>
+#   sheepr-send.sh <task-id> --approve-plan
+#   sheepr-send.sh <task-id> --revise-plan <text>
 #   sheepr-send.sh <task-id> --reviewer <text> | --keys <key>... | --budget <tokens>
 #
 # Owns: delivering the supervisor's reply to a running worker, closing the
@@ -27,6 +29,17 @@
 # after a review; the worker's next done wakes, and is offered a review,
 # like the first.
 #
+# --approve-plan and --revise-plan answer the `plan` question of a task
+# spawned with --plan, after the captain read its ./plan.md. Each resolves
+# the `plan` key with fixed wording, because an approval worded loosely once
+# left a worker still planning:
+#
+#   approve  "approved: build it now; the plan phase is over. Follow ./plan.md."
+#            and records plan_approved=<epoch> in meta, which ends the
+#            watcher's plan-violation check.
+#   revise   "revise the plan: <text>. Edit nothing yet; rewrite ./plan.md
+#            and ask the plan question again."
+#
 # --budget only records the new budget in meta; it sends nothing. The watcher
 # wakes `overbudget:` once per budget, so a new budget re-arms it. To resume a
 # worker the watcher stopped, raise the budget first, then send an ordinary
@@ -44,6 +57,8 @@
 #     --resolve or --reopen: those belong to the worker's status log.
 #   - to --reopen with a plan file that is missing, empty or still holds a
 #     {{placeholder}}.
+#   - --approve-plan or --revise-plan on a task not spawned with --plan, or
+#     whose `plan` question is not open, and with --reviewer.
 #
 # The resolved line is written BEFORE the prompt is delivered. If the worker
 # dies between the two, the record still shows the captain answered, and the
@@ -56,7 +71,7 @@ set -uo pipefail
 # shellcheck source=bin/sheepr-status.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/sheepr-status.sh"
 
-[ $# -ge 2 ] || die "usage: sheepr-send.sh <task-id> <text> [--resolve <key>] | --keys <key>... | --budget <tokens> | --reopen <fix-brief>"
+[ $# -ge 2 ] || die "usage: sheepr-send.sh <task-id> <text> [--resolve <key>] | --keys <key>... | --budget <tokens> | --reopen <fix-brief> | --approve-plan | --revise-plan <text>"
 
 ID=$1; shift
 sheepr_validate_id "$ID"
@@ -67,7 +82,7 @@ if [ "$1" = "--reviewer" ]; then
   ROLE=reviewer; shift
   [ $# -ge 1 ] || die "usage: sheepr-send.sh <task-id> --reviewer <text> | --keys <key>... | --budget <tokens>"
   sheepr_review_open "$ID" || die "no review is open on $ID, so there is no reviewer to send to"
-  case "$1" in --reopen|--resolve) die "$1 belongs to the worker, not the reviewer" ;; esac
+  case "$1" in --reopen|--resolve|--approve-plan|--revise-plan) die "$1 belongs to the worker, not the reviewer" ;; esac
   for a in "$@"; do [ "$a" != --resolve ] || die "--resolve belongs to the worker, not the reviewer: a reviewer has no status log"; done
 fi
 
@@ -133,6 +148,31 @@ if [ "$1" = "--reopen" ]; then
   exit 0
 fi
 
+# --- plan mode: end or redo a plan phase -------------------------------------
+#
+# Turned into an ordinary resolve of the `plan` key, so it is validated,
+# recorded and delivered exactly like any other answer.
+
+PLAN_MODE=''
+case "$1" in
+  --approve-plan)
+    [ $# -eq 1 ] || die "usage: sheepr-send.sh <task-id> --approve-plan"
+    PLAN_MODE=approve
+    set -- 'approved: build it now; the plan phase is over. Follow ./plan.md.' --resolve plan
+    ;;
+  --revise-plan)
+    [ $# -eq 2 ] && [ -n "$2" ] || die "usage: sheepr-send.sh <task-id> --revise-plan <text>"
+    PLAN_MODE=revise
+    set -- "revise the plan: $2. Edit nothing yet; rewrite ./plan.md and ask the plan question again." --resolve plan
+    ;;
+esac
+if [ -n "$PLAN_MODE" ]; then
+  [ "$(sheepr_meta_get "$ID" plan 2>/dev/null)" = 1 ] \
+    || die "refusing to $PLAN_MODE a plan for $ID: it was not spawned with --plan"
+  sheepr_status_open_keys "$ID" | grep -qxF plan \
+    || die "refusing to $PLAN_MODE a plan for $ID: its plan question is not open"
+fi
+
 KEYS_MODE=0
 if [ "${1:-}" = "--keys" ]; then
   KEYS_MODE=1; shift
@@ -193,6 +233,10 @@ if [ -n "$RESOLVE" ]; then
   # nothing", and the worker asks again.
   sheepr_status_append "$ID" resolved "$RESOLVE" "$TEXT"
   printf 'resolved %s on %s\n' "$RESOLVE" "$ID"
+  if [ "$PLAN_MODE" = approve ]; then
+    sheepr_meta_set "$ID" plan_approved "$(sheepr_now)"
+    printf 'plan approved for %s\n' "$ID"
+  fi
 fi
 
 # --- deliver ----------------------------------------------------------------

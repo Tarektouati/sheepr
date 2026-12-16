@@ -4,12 +4,21 @@
 # Usage:
 #   sheepr-spawn.sh <repo-path> <task-id> --kind <cursor|claude|codex> \
 #                   --delivery <pr|branch|local> --brief <file> \
-#                   [--model <id>] [--budget <tokens>] [--route <rule-name>]
+#                   [--model <id>] [--budget <tokens>] [--route <rule-name>] \
+#                   [--plan]
 #
 # --model, --budget and --route usually come from bin/sheepr-route.sh, unless
 # the captain named their own. --model is passed to the harness; without it the
 # harness runs its own default. --budget is a positive token count and --route
 # the name of the rule that chose them; both are only recorded in meta.
+#
+# --plan starts the task with a plan phase, for any kind: the brief tells the
+# worker to read, edit nothing, ask each design choice as a question, write
+# ./plan.md (excluded from git like brief.md), then ask the `plan` question
+# and stop. Meta records plan=1. bin/sheepr-send.sh --approve-plan ends the
+# phase; until then the watcher wakes `blocked: <id> - plan-violation` on any
+# commit or change since spawn_head, the worktree's HEAD at spawn, which is
+# recorded for every task.
 #
 # Owns: creating the worktree workspace, writing the task metadata and brief,
 # starting the worker, and delivering the doorbell prompt.
@@ -62,7 +71,7 @@ usage() {
 REPO_ARG=$1; shift
 ID=$1; shift
 
-KIND=''; DELIVERY=''; BRIEF=''; MODEL=''; BUDGET=''; ROUTE=''
+KIND=''; DELIVERY=''; BRIEF=''; MODEL=''; BUDGET=''; ROUTE=''; PLAN=0
 # A flag must carry its value. `shift 2` with one argument left shifts nothing
 # and reports failure, so the loop would spin on the same argument forever.
 while [ $# -gt 0 ]; do
@@ -73,6 +82,7 @@ while [ $# -gt 0 ]; do
     --model) [ $# -ge 2 ] || die "--model needs a value"; MODEL=$2; shift 2 ;;
     --budget) [ $# -ge 2 ] || die "--budget needs a value"; BUDGET=$2; shift 2 ;;
     --route) [ $# -ge 2 ] || die "--route needs a value"; ROUTE=$2; shift 2 ;;
+    --plan) PLAN=1; shift ;;
     -h|--help) usage ;;
     *) die "unknown argument: $1" ;;
   esac
@@ -197,6 +207,8 @@ sheepr_meta_set "$ID" delivery "$DELIVERY"
 sheepr_meta_set "$ID" branch "$BRANCH"
 sheepr_meta_set "$ID" base "$BASE"
 sheepr_meta_set "$ID" gate "$GATE_NAME"
+sheepr_meta_set "$ID" spawn_head "$(git -C "$WORKTREE" rev-parse HEAD 2>/dev/null)"
+[ "$PLAN" = 0 ] || sheepr_meta_set "$ID" plan 1
 sheepr_meta_set "$ID" created "$(sheepr_now)"
 
 # --- the brief --------------------------------------------------------------
@@ -227,6 +239,41 @@ if [ -n "$EXCLUDE" ]; then
   EXCLUDE=$(cd "$WORKTREE" && cd "$(dirname "$EXCLUDE")" && pwd)/$(basename "$EXCLUDE")
   mkdir -p "$(dirname "$EXCLUDE")"
   grep -qxF '/brief.md' "$EXCLUDE" 2>/dev/null || printf '/brief.md\n' >>"$EXCLUDE"
+  if [ "$PLAN" = 1 ]; then
+    grep -qxF '/plan.md' "$EXCLUDE" 2>/dev/null || printf '/plan.md\n' >>"$EXCLUDE"
+  fi
+fi
+
+PLAN_BLOCK=''
+if [ "$PLAN" = 1 ]; then
+  PLAN_BLOCK=$(cat <<'PLAN_EOF'
+## Plan first
+
+This task starts with a plan phase. Until it is over:
+
+- Read the code. Do not edit, create, delete or commit anything in this
+  worktree except ./plan.md. The supervisor checks.
+- Ask each real design choice as its own `question` line with its own key,
+  giving 2-4 options and your recommendation. Several may be open at once.
+  Example:
+  `question|1759000000|cache-store|sqlite (recommended: no new service) or postgres?`
+  Then stop and wait for the answers, as for any question.
+- Write the plan to ./plan.md (it is excluded from git): the motivation, the
+  change, the files, the tests, how it will be verified, the docs, and the
+  risks.
+- Then append exactly this line, and STOP:
+
+      printf '%s|%s|plan|plan ready in ./plan.md\n' question "$(date +%s)" >> @STATUS@
+
+The plan phase is over only when the answer to the `plan` key begins with
+`approved:`. Then build what ./plan.md says. An answer that begins with
+`revise the plan:` means: change ./plan.md as asked, edit nothing else, and
+ask the `plan` question again.
+PLAN_EOF
+)
+  PLAN_BLOCK="${PLAN_BLOCK//@STATUS@/$STATUS}
+
+"
 fi
 
 {
@@ -284,7 +331,7 @@ Rules:
   fourth field. Either one is the answer. Resume as soon as you have it, and
   do not ask again unless the answer is genuinely unusable.
 
-## Gate
+${PLAN_BLOCK}## Gate
 
 $GATE_SECTION
 
@@ -329,6 +376,7 @@ printf '  delivery  %s\n' "$DELIVERY"
 printf '  branch    %s\n' "$BRANCH"
 printf '  base      %s\n' "$BASE"
 printf '  gate      %s\n' "$GATE_NAME"
+[ "$PLAN" = 0 ] || printf '  plan      first: approve with sheepr-send.sh %s --approve-plan\n' "$ID"
 printf '  worktree  %s\n' "$WORKTREE"
 printf '  workspace %s (pane %s)\n' "$WS" "$PANE"
 printf '  status    %s\n' "$STATUS"

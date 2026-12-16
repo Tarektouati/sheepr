@@ -111,4 +111,57 @@ else
   rm -rf "$STUB"
 fi
 
+# --- the plan phase ------------------------------------------------------------
+#
+# The approval's wording is fixed and lands in the resolved line; only a task
+# spawned with --plan, with its plan question open, can be approved.
+
+if command -v jq >/dev/null 2>&1; then
+  STUB=$(mktemp -d "${TMPDIR:-/tmp}/sheepr-stub-XXXXXX")
+  cat >"$STUB/herdr" <<'H'
+#!/bin/sh
+case "$1 $2" in
+  "agent get") printf '{"result":{"agent":{"agent":"claude","agent_status":"working"}}}\n' ;;
+  *) printf '{"result":{}}\n' ;;
+esac
+H
+  chmod +x "$STUB/herdr"
+  psend() { PATH="$STUB:$PATH" HERDR_ENV=1 "$SHEEPR_ROOT/bin/sheepr-send.sh" "$@" 2>&1; }
+
+  mktask p1
+  printf 'question|1|plan|plan ready in ./plan.md\n' >"$SHEEPR_HOME/tasks/p1/status"
+  out=$(psend p1 --approve-plan); rc=$?
+  is "$rc" '1' 'approving a plan for a task not spawned with --plan is refused'
+  case "$out" in *'not spawned with --plan'*) ok 'and says so' ;; *) fail 'and says so' "got: $out" ;; esac
+
+  printf 'plan=1\n' >>"$SHEEPR_HOME/tasks/p1/meta"
+  printf 'question|1|other|x?\n' >"$SHEEPR_HOME/tasks/p1/status"
+  out=$(psend p1 --approve-plan); rc=$?
+  is "$rc" '1' 'approving a plan whose question is not open is refused'
+  case "$out" in *'plan question is not open'*) ok 'and says so' ;; *) fail 'and says so' "got: $out" ;; esac
+
+  printf 'question|1|plan|plan ready in ./plan.md\n' >"$SHEEPR_HOME/tasks/p1/status"
+  out=$(psend p1 --revise-plan 'split the parser out'); rc=$?
+  is "$rc" '0' 'a revise is delivered'
+  is "$(tail -1 "$SHEEPR_HOME/tasks/p1/status" | cut -d'|' -f3-)" \
+    'plan|revise the plan: split the parser out. Edit nothing yet; rewrite ./plan.md and ask the plan question again.' \
+    'and resolves plan with the requested change'
+  grep -q '^plan_approved=' "$SHEEPR_HOME/tasks/p1/meta" && fail 'a revise approves nothing' || ok 'a revise approves nothing'
+
+  printf 'question|2|plan|plan ready in ./plan.md\n' >>"$SHEEPR_HOME/tasks/p1/status"
+  is "$(sheepr_status_fold p1)" 'question|plan|plan ready in ./plan.md' 're-asking the plan question opens it again'
+
+  out=$(psend p1 --approve-plan); rc=$?
+  is "$rc" '0' 'an approval is delivered'
+  is "$(tail -1 "$SHEEPR_HOME/tasks/p1/status" | cut -d'|' -f3-)" \
+    'plan|approved: build it now; the plan phase is over. Follow ./plan.md.' \
+    'and resolves plan with the fixed approval'
+  grep -q '^plan_approved=[0-9]' "$SHEEPR_HOME/tasks/p1/meta" && ok 'and records plan_approved' \
+    || fail 'and records plan_approved' "$(cat "$SHEEPR_HOME/tasks/p1/meta")"
+
+  out=$(psend p1 --revise-plan); rc=$?
+  is "$rc" '1' '--revise-plan without text is refused'
+  rm -rf "$STUB"
+fi
+
 finish

@@ -63,6 +63,9 @@
 #
 # Refuses:
 #   start   - unless the task's fold is `done`: a review is of finished work.
+#           - stack delivery with no `pr` in meta: the task is not in its
+#             stack yet (bin/sheepr-stack.sh add). Its PR's base is the
+#             task below it, so the review sees only this task's commits.
 #           - while a review is already open on the task.
 #           - without --kind, or with a kind, model, budget or route that
 #             spawn would refuse.
@@ -81,7 +84,7 @@
 #             cannot then be told from the prompt and the scrollback.
 #           - when the pane cannot be closed. review.md is kept, the review
 #             stays open, and collect can be run again.
-#   post    - unless delivery is `pr`, the review was collected, and every
+#   post    - unless delivery is `pr` or `stack`, the review was collected, and every
 #             number given is a finding in review.md.
 #           - when gh cannot read the PR, its diff or your existing comments.
 #             Unread duplicates would be posted twice.
@@ -191,6 +194,13 @@ cmd_start() {
         fi
       fi
       [ -n "$target" ] || die "refusing to review $id: delivery is pr but no pull request URL is in its done line or in flock"
+      sheepr_gh_require
+      head=$(sheepr_gh_pr_head "$target") || head=''
+      [ -n "$head" ] || die "refusing to review $id: gh could not read the head commit of $target"
+      ;;
+    stack)
+      target=$(sheepr_meta_get "$id" pr) || target=''
+      [ -n "$target" ] || die "refusing to review $id: it is not in its stack yet; run sheepr-stack.sh add $id first"
       sheepr_gh_require
       head=$(sheepr_gh_pr_head "$target") || head=''
       [ -n "$head" ] || die "refusing to review $id: gh could not read the head commit of $target"
@@ -450,7 +460,7 @@ cmd_post() {
 
   local delivery url file findings chosen
   delivery=$(sheepr_meta_get "$id" delivery) || die "task $id has no recorded delivery mode"
-  [ "$delivery" = pr ] || die "refusing to post for $id: delivery is '$delivery', and only a pull request takes a review"
+  case "$delivery" in pr|stack) ;; *) die "refusing to post for $id: delivery is '$delivery', and only a pull request takes a review" ;; esac
   file="$(sheepr_task_dir "$id")/review.md"
   [ -f "$file" ] && ! sheepr_review_open "$id" \
     || die "refusing to post for $id: no collected review (sheepr-review.sh collect $id)"

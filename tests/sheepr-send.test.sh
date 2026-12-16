@@ -159,6 +159,23 @@ H
   grep -q '^plan_approved=[0-9]' "$SHEEPR_HOME/tasks/p1/meta" && ok 'and records plan_approved' \
     || fail 'and records plan_approved' "$(cat "$SHEEPR_HOME/tasks/p1/meta")"
 
+  # A stack task's fix brief asks for fixups; a conflict brief does not.
+  mktask fx
+  mkdir -p "$SHEEPR_HOME/fxwt"
+  printf 'worktree=%s\ndelivery=stack\n' "$SHEEPR_HOME/fxwt" >>"$SHEEPR_HOME/tasks/fx/meta"
+  printf 'done|1||Add x gate: ok\n' >"$SHEEPR_HOME/tasks/fx/status"
+  printf 'Fix finding 2\n' >"$SHEEPR_HOME/fix.md"
+  out=$(psend fx --reopen "$SHEEPR_HOME/fix.md"); rc=$?
+  is "$rc" '0' 'a stack task is reopened'
+  grep -qF 'git commit --fixup=<sha>' "$SHEEPR_HOME/fxwt/fix-brief.md" && ok 'and its fix brief asks for fixup commits' \
+    || fail 'and its fix brief asks for fixup commits' "$(cat "$SHEEPR_HOME/fxwt/fix-brief.md")"
+  is "$(cat "$SHEEPR_HOME/tasks/fx/fix-1.md")" 'Fix finding 2' 'the stored plan is the captain'"'"'s, as approved'
+  printf 'done|2||Add x gate: ok\n' >>"$SHEEPR_HOME/tasks/fx/status"
+  printf 'Resolve a rebase conflict\n' >"$SHEEPR_HOME/conflict.md"
+  out=$(psend fx --reopen "$SHEEPR_HOME/conflict.md" --conflict); rc=$?
+  is "$rc" '0' 'a conflict reopen is delivered'
+  grep -qF 'fixup' "$SHEEPR_HOME/fxwt/fix-brief.md" && fail 'and carries no fixup protocol' || ok 'and carries no fixup protocol'
+
   out=$(psend p1 --revise-plan); rc=$?
   is "$rc" '1' '--revise-plan without text is refused'
   rm -rf "$STUB"

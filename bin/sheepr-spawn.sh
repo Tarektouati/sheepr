@@ -3,7 +3,7 @@
 #
 # Usage:
 #   sheepr-spawn.sh <repo-path> <task-id> --kind <cursor|claude|codex> \
-#                   --delivery <pr|branch|local> --brief <file> \
+#                   --delivery <pr|branch|local|stack> --brief <file> \
 #                   [--model <id>] [--budget <tokens>] [--route <rule-name>] \
 #                   [--plan] [--issue <n>[,<n>...]]
 #
@@ -109,10 +109,10 @@ sheepr_validate_id "$ID"
 [ -n "$KIND" ] || die "--kind is required (one of: $SHEEPR_AGENT_KINDS)"
 sheepr_kind_valid "$KIND" || die "unknown --kind '$KIND' (one of: $SHEEPR_AGENT_KINDS)"
 
-[ -n "$DELIVERY" ] || die "--delivery is required (pr, branch, or local). There is no default: ask the captain."
+[ -n "$DELIVERY" ] || die "--delivery is required (pr, branch, local, or stack). There is no default: ask the captain."
 case "$DELIVERY" in
-  pr|branch|local) ;;
-  *) die "unknown --delivery '$DELIVERY' (pr, branch, or local)" ;;
+  pr|branch|local|stack) ;;
+  *) die "unknown --delivery '$DELIVERY' (pr, branch, local, or stack)" ;;
 esac
 
 if [ -n "$MODEL" ]; then
@@ -255,6 +255,7 @@ case "$DELIVERY" in
   pr)     EVIDENCE='Open a pull request with `gh pr create` and put its full https:// URL in the done line.' ;;
   branch) EVIDENCE='Push the branch with `git push -u origin '"$BRANCH"'` and put the branch name in the done line.' ;;
   local)  EVIDENCE='Commit your work on this branch and leave it unpushed. Put the final commit subject in the done line.' ;;
+  stack)  EVIDENCE='Commit your work on this branch and never push it: the supervisor stacks it with the others and pushes it. Put the final commit subject and the gate result in the done line.' ;;
 esac
 
 if [ -n "$GATE_CMD" ]; then

@@ -60,6 +60,10 @@ Key and value, one per line. Where the task's workspace, pane, worktree, branch,
 **wake** - a reason the supervisor must take a turn.
 Written to `tasks/.wakes` and printed by the watcher.
 
+**CI wake** - `ci-passed:` or `ci-failed:`, woken once per head of a `pr` or
+`stack` task's pull request when its checks finish. A `ci-failed` marked
+`runner-starved` got no runner, and wants a rerun, not a fix.
+
 **watcher** - the one `bin/sheepr-watch.sh` process that owns the fleet,
 holding `tasks/.watch.lock`. It runs in the background and wakes the
 supervisor; any other watcher that finds the lock held leaves.
@@ -69,8 +73,28 @@ supervisor; any other watcher that finds the lock held leaves.
 - `pr` - a pull request is opened and its URL is reported.
 - `branch` - the branch is pushed, no pull request.
 - `local` - commits stay on the local branch.
+- `stack` - commits stay local; the supervisor stacks the task onto the
+  others of its repository, one draft pull request each, with
+  `bin/sheepr-stack.sh`.
 
 There is no default. The supervisor asks the captain every time.
+
+**plan phase** - the start of a task spawned with `--plan`: the worker reads,
+asks its design questions, writes `./plan.md`, asks the `plan` question and
+stops. It ends when the captain approves (`sheepr-send.sh --approve-plan`).
+A change before that is a **plan violation**, woken as `blocked`.
+
+**gate** - the command a repository's work must pass before it is done, from
+the first matching rule in `gates`. `bin/sheepr-gate.sh`. The worker runs
+it, then the supervisor runs it again. No rule means no gate, not a refusal.
+
+**stack** - a repository's `stack` tasks, one draft pull request each, each
+based on the one below it, in the order they were added. One per
+repository, in `tasks/.stacks/`. `bin/sheepr-stack.sh`.
+
+**fixup** - a `git commit --fixup` a reopened stack worker makes for a
+finding. The supervisor folds fixups in (`sheepr-stack.sh squash`) and
+restacks the tasks above; workers never rewrite a stack's history.
 
 **route** - the kind, model and default budget chosen for a task, from the
 first matching rule in `routes`. `bin/sheepr-route.sh`. The captain's
@@ -111,6 +135,10 @@ log, and stay silent.
 review. `bin/sheepr-send.sh --reopen`. Writes `reopened`.
 
 **tear down** - retire a task after proving its work landed. `bin/sheepr-teardown.sh`.
+
+**land** - after the captain merged: tear down every merged task of a stack,
+bottom up, and pull the base into a clean checkout on it.
+`bin/sheepr-stack.sh land`.
 
 **refuse** - stop and report, rather than guess or proceed.
 A refusal is a correct outcome. It is never an obstacle to work around.

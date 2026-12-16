@@ -33,7 +33,8 @@ wake, fold, resolve, refuse) are defined in `CONTEXT.md`. You are the captain.
   at by `SHEEPR_FLOCK`
 - `git`, `jq`
 - At least one of `cursor-agent`, `claude`, `codex`
-- `gh`, only if you use `--delivery pr`
+- `gh`, only if you use `--delivery pr` or `stack`, `--issue`, or CI wakes;
+  [gh-stack](https://github.com/github/gh-stack) for `stack`
 
 ## Use
 
@@ -226,9 +227,43 @@ myapp"), the supervisor uses it for that project only.
 | `pr` | a pull request, opened with `gh pr create`; its URL is in the done line | a pull request for the branch that is either merged at the branch's current commit, or open with nothing unpushed |
 | `branch` | the branch pushed with `git push -u origin sheepr/<id>`; the branch name is in the done line | an upstream on the remote that still exists, with nothing unpushed |
 | `local` | commits on the local branch, unpushed; the final commit subject is in the done line | at least one commit the base branch does not have |
+| `stack` | commits on the local branch, never pushed by the worker; the final commit subject and gate result are in the done line. The supervisor stacks it (see below) | as `pr` |
 
 In every mode the worktree must have no uncommitted change. A pull request
 closed without merging is refused: abandoning work is your call.
+
+## From issue to merged stack
+
+Say "do #181 #177 #184" and sheepr runs the whole loop:
+
+1. **Issue.** One task per issue, spawned with `--issue <n>`. The issue is
+   appended to the brief as quoted data from GitHub; the worker ends each
+   commit body with `Refs #<n>`.
+2. **Plan.** With `--plan`, the worker reads, asks its design questions, writes
+   `./plan.md` and stops on a `plan` question. You read the plan; the
+   supervisor relays your word with `sheepr-send.sh --approve-plan` or
+   `--revise-plan`. Until it is approved, a commit or change in the worktree
+   wakes the supervisor as a plan violation.
+3. **Gate.** The `gates` file maps a repository to the command its work must
+   pass. The worker runs it before done and says `gate: ok`; the supervisor
+   runs it again with `sheepr-gate.sh <id> run`.
+4. **Stack.** With `--delivery stack`, each finished task is added to the
+   repository's stack in finish order: `sheepr-stack.sh add <id>` rebases it
+   onto the task below and shows the push and draft pull request it would
+   make; `--yes`, on your word, makes them and links every pull request into
+   one GitHub stack.
+5. **Review.** The usual read-only review runs on each pull request.
+6. **Fixes.** Findings you pick go back as fixup commits. `squash` folds them
+   in and restacks the tasks above; `push all` shows the atomic,
+   lease-protected force push, and `--yes` makes it, on your word.
+7. **CI.** The watcher wakes `ci-passed:` or `ci-failed:` for each head. A
+   runner that never started is marked `runner-starved` and gets a rerun
+   (`sheepr-gh.sh rerun-failed <id>`); a real failure goes back to its worker.
+8. **Land.** `ready` marks the drafts ready when you ask. You merge; `land all`
+   tears down what merged and pulls the base.
+
+A rebase conflict is never resolved by the supervisor: the script aborts the
+rebase and reopens the owning worker on a brief saying what to rebase onto.
 
 ## Agent kinds
 
@@ -306,7 +341,8 @@ Create a task and start its worker.
 
 ```sh
 ./bin/sheepr-spawn.sh <repo-path> <task-id> \
-    --kind <cursor|claude|codex> --delivery <pr|branch|local> --brief <file>
+    --kind <cursor|claude|codex> --delivery <pr|branch|local|stack> --brief <file> \
+    [--model <id>] [--budget <tokens>] [--route <rule>] [--plan] [--issue <n>[,<n>]]
 ```
 
 ```sh
@@ -334,6 +370,38 @@ Optional: `--model <id>` is passed to the harness (claude and cursor as
 `--model`, codex as `-m`); without it the harness runs its own default.
 `--budget <tokens>` and `--route <rule>` are recorded in the task's meta.
 All three are printed in the spawn summary.
+
+`--plan` starts the task with a plan phase, and `--issue` appends GitHub
+issues to the brief (see From issue to merged stack). Every brief carries the
+repository's gate, or says no gate is configured.
+
+### sheepr-gate.sh
+
+Print or run a repository's gate, from the first matching rule in `gates`
+(`name | repo-glob | command`; the command is the rest of the line).
+
+```sh
+./bin/sheepr-gate.sh --repo ~/code/myapp   # print it; exit 3 when there is none
+./bin/sheepr-gate.sh fix-login run         # run it in the task's worktree
+```
+
+`run` prints `GATE-OK <name>` or `GATE-FAILED <name> ...` with the tail of the
+output; the whole output is in `tasks/<id>/gate.log`.
+
+### sheepr-stack.sh
+
+Deliver `stack` tasks as one stack of draft pull requests per repository.
+
+```sh
+./bin/sheepr-stack.sh add fix-login [--yes]    # rebase, gate, then push and open the draft PR
+./bin/sheepr-stack.sh squash fix-login         # fold fixup! commits in, restack the tasks above
+./bin/sheepr-stack.sh push all [--yes]         # atomic, leased force push of what moved
+./bin/sheepr-stack.sh ready all                # mark the drafts ready
+./bin/sheepr-stack.sh land all                 # tear down what merged, pull the base
+./bin/sheepr-stack.sh show
+```
+
+Nothing reaches the remote without `--yes`.
 
 ### sheepr-route.sh
 
@@ -652,7 +720,10 @@ CONTEXT.md          the vocabulary
 .cursor/hooks.json  Cursor's turn-end hook, a safety net that never parks
 bin/                the scripts; sheepr-herdr.sh is the only one that runs herdr,
                     sheepr-flock.sh the only one that runs flock,
-                    sheepr-usage.sh the only one that reads harness session logs
+                    sheepr-usage.sh the only one that reads harness session logs,
+                    sheepr-gh.sh the only one that runs gh
+routes              which harness, model and budget a task gets
+gates               the check each repository's work must pass
 tasks/              per-task state, gitignored
 tests/              run with ./bin/sheepr-test.sh
 ```
@@ -667,6 +738,7 @@ tasks/.wakes              every wake, one line each
 tasks/.watch-triage.log   every decision that did not wake
 tasks/.watch.lock/        held by the one watcher that owns the fleet: pid, and pane for --wake-pane
 tasks/.watch-pane.log     output of the detached --wake-pane watcher
+tasks/.stacks/            one file per repository's stack: its base, then its tasks in order
 tasks/.archive/           torn-down tasks
 ```
 

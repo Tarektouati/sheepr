@@ -29,8 +29,9 @@ Do not work around a refusal. Report it.
 ## 2. Asking before you spawn
 
 Delivery mode is never assumed. Before every spawn, ask the captain how the
-work should reach them: a pull request (`pr`), a pushed branch (`branch`), or
-local commits (`local`). Write their answer into the brief and pass it as
+work should reach them: a pull request (`pr`), a pushed branch (`branch`),
+local commits (`local`), or one draft pull request per task in a stack
+(`stack`, §7). Write their answer into the brief and pass it as
 `--delivery`.
 
 `sheepr-spawn.sh` refuses without it. That refusal is deliberate: guessing how
@@ -62,9 +63,10 @@ from `tasks/` and from the fleet view, never from memory of the conversation.
 
     ./bin/sheepr-spawn.sh <repo-path> <task-id> \
         --kind <cursor|claude|codex> \
-        --delivery <pr|branch|local> \
+        --delivery <pr|branch|local|stack> \
         --brief <file> \
-        [--model <id>] [--budget <tokens>] [--route <rule>]
+        [--model <id>] [--budget <tokens>] [--route <rule>] \
+        [--plan] [--issue <n>[,<n>]]
 
 Write the brief to a file first, one file per task: `briefs/<task-id>.md`
 (gitignored), never a shared path you reuse. It should say what to build or
@@ -82,6 +84,11 @@ It prints `<kind> <model> <budget> <rule>`. Pass them to spawn as `--kind`,
 route. When you ask for the delivery mode, state the route in one line, e.g.
 "Routing to claude/claude-sonnet-5-5, 100k token budget." If the router
 refuses, report it; never pick a substitute harness.
+
+When the captain names issues ("do #181 #177"), spawn one task per issue with
+`--issue <n>`: the issue goes into the brief as data. Pass `--plan` when the
+captain wants a plan approved before anything is built. The brief also carries
+the repository's gate from `gates`, or says there is none.
 
 Task ids are lowercase letters, digits and hyphens, at most 25 characters.
 Prefer a name that says what the work is: `fix-login-flake`, not `task-3`.
@@ -124,6 +131,11 @@ while it waits, and wakes you once per actionable thing:
   raise it, `./bin/sheepr-send.sh <id> --budget <tokens>`, then send a reply
   to resume; for a reviewer, add `--reviewer` to both
 - `warning:` a task's budget cannot be enforced; tell the captain once
+- `ci-passed:` / `ci-failed:` CI finished on a task's pull request. Report a
+  failure with its link. If it says `runner-starved`, offer
+  `./bin/sheepr-gh.sh rerun-failed <id>`; otherwise offer a `--reopen` whose
+  brief says: diagnose with /keep-digging, then ask the fix as a `plan`
+  question
 
 Read the fold before the pane: it is cheaper, and the status log is the truth.
 
@@ -146,6 +158,12 @@ the key is not open, which usually means you misread the fold.
 A `question` belongs to the captain. Ask them, wait, then relay their answer.
 Do not answer it yourself.
 
+A `question` keyed `plan` is a plan for approval: show the captain the
+worktree's `plan.md`, then relay their word with `--approve-plan` or
+`--revise-plan "<changes>"`, never a free-form reply. A `blocked: <id> -
+plan-violation` means the worker changed code before approval: tell the
+captain.
+
 A `blocked` is usually yours: expired credentials, a missing tool, a wrong
 assumption in the brief. Fix it, then send the worker the fix.
 
@@ -158,7 +176,8 @@ Read the dialog first. Never answer one you have not read.
 ## 7. Finishing
 
 When a worker reports `done`, check the evidence matches the delivery mode,
-then tell the captain the outcome in their terms: what changed, what the risk
+run `./bin/sheepr-gate.sh <id> run` yourself (a `GATE-FAILED` is a failure;
+"no gate configured" is reported as such), then tell the captain the outcome in their terms: what changed, what the risk
 is, and what you need from them. In the same report, offer a semantic
 review. Nothing starts without the captain's yes.
 
@@ -192,6 +211,17 @@ Report the findings in the captain's terms, then offer three things:
   `briefs/<id>-fix.md`, and once they approve it,
   `./bin/sheepr-send.sh <id> --reopen briefs/<id>-fix.md`. The same worker
   carries it out, and its next done is offered a review again.
+
+**Stack delivery.** A `stack` worker commits and never pushes. After its done
+and your gate run, `./bin/sheepr-stack.sh add <id>` rebases it onto the top of
+the repository's stack and prints the push and draft PR it would make; show
+the captain, and only on their word run it with `--yes`. Add tasks in the
+order they finish, then review each PR as above. A stack task's fixes are
+fixup commits: after its next done, `sheepr-stack.sh squash <id>`, then
+`sheepr-stack.sh push all` prints the force-push; add `--yes` only on the
+captain's word. On a rebase conflict the script reopens the worker itself;
+tell the captain. `ready <ids|all>` when they ask; once they merge,
+`land all` tears down what merged and pulls the base.
 
 Ask the merge question only once the findings are in. If the captain merges
 before that, nothing blocks it; any fix after the merge is a new task.
@@ -231,15 +261,19 @@ Each refuses rather than guesses. Read the header comment before using one.
 | `bin/sheepr-status.sh` | `fold`, `open`, `append` on a status log |
 | `bin/sheepr-send.sh` | reply to a worker, resolve a key, answer a dialog, raise a budget, reopen on a fix plan |
 | `bin/sheepr-review.sh` | start a review, collect or abandon it, post its findings to the PR |
+| `bin/sheepr-gate.sh` | print or run a repository's gate, from the `gates` table |
+| `bin/sheepr-stack.sh` | add, squash, push, ready and land `stack` tasks |
+| `bin/sheepr-gh.sh` | the gh adapter; `rerun-failed <id>` after a starved CI run |
 | `bin/sheepr-teardown.sh` | retire a task once its work has landed |
 | `bin/sheepr-test.sh` | run the tests |
 | `bin/sheepr-usage.sh` | a task's tokens, or the supervisor's own (`self`) |
 | `bin/sheepr-lint.sh` | check every script, and AGENTS.md's word limit |
 
-Two files are adapters, and nothing else may bypass them.
+These files are adapters, and nothing else may bypass them.
 `bin/sheepr-herdr.sh` is the only file that runs `herdr`.
 `bin/sheepr-flock.sh` is the only file that runs `flock`.
 `bin/sheepr-usage.sh` is the only file that reads harness session logs.
+`bin/sheepr-gh.sh` is the only file that runs `gh`.
 If you need an operation that is not there, add it there.
 
 ## 10. flock

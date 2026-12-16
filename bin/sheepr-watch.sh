@@ -67,6 +67,16 @@
 #      `blocked: <id> - plan-violation ...` once per HEAD. It is remembered
 #      in .pv-woke, so the plan question after it still wakes.
 #   2. Fold the status log. question / blocked / done / failed -> wake.
+#   2b. CI, for a `pr` or `stack` task whose done has already woken: at most
+#      once per SHEEPR_CI_POLL seconds (60), read the CI verdict for its pull
+#      request's current head through bin/sheepr-gh.sh (meta pr; for `pr`
+#      delivery, the URL in the done line, then recorded as pr). Wake
+#      `ci-passed: <id> <sha>` once all checks pass, or
+#      `ci-failed: <id> <check> <url>` as soon as one fails, with
+#      ` runner-starved` when GitHub gave it no runner, and record the run in
+#      meta ci_run for `sheepr-gh.sh rerun-failed`. Each wakes once per head
+#      and failing job (remembered in .ci-woke), so a new push or a rerun
+#      re-arms it. Pending, no checks, or gh unreadable: triage only.
 #   3. Ask herdr. blocked -> wake. missing -> try label recovery, then wake.
 #      working -> alive, next task.
 #   4. idle / done / unknown prove nothing. Look for evidence of life: has the
@@ -84,6 +94,8 @@ set -uo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/sheepr-herdr.sh"
 # shellcheck source=bin/sheepr-status.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/sheepr-status.sh"
+# shellcheck source=bin/sheepr-gh.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/sheepr-gh.sh"
 
 SHEEPR_POLL=${SHEEPR_POLL:-15}
 SHEEPR_STALL=${SHEEPR_STALL:-240}
@@ -94,6 +106,7 @@ SHEEPR_SCAN_TIMEOUT=${SHEEPR_SCAN_TIMEOUT:-10}
 # can kill it between delivering a wake and recording it.
 SHEEPR_HOOK_MAX=${SHEEPR_HOOK_MAX:-28000}
 SHEEPR_EXCERPT=${SHEEPR_EXCERPT:-120}
+SHEEPR_CI_POLL=${SHEEPR_CI_POLL:-60}
 
 TRIAGE="$SHEEPR_TASKS/.watch-triage.log"
 WATCH_LOCK="$SHEEPR_TASKS/.watch.lock"
@@ -281,6 +294,53 @@ inspect_plan() {  # <task-id> <dir>
   return 0
 }
 
+# --- CI -------------------------------------------------------------------------
+
+# The CI verdict line for a pull request. A function so the tests can put
+# their own answer in its place.
+task_ci() {  # <pr-url>
+  sheepr_gh_ci "$1"
+}
+
+# Ladder step 2b, for a done task whose done has woken. Print
+# "<signature>\t<reason>" and return 0 when CI has a verdict not yet woken.
+inspect_ci() {  # <task-id> <dir> <done-text>
+  local id=$1 dir=$2 text=$3 delivery url polled out verdict sha name link run sig reason
+  delivery=$(sheepr_meta_get "$id" delivery) || return 1
+  case "$delivery" in pr|stack) ;; *) return 1 ;; esac
+  url=$(sheepr_meta_get "$id" pr) || url=''
+  if [ -z "$url" ] && [ "$delivery" = pr ]; then
+    url=$(printf '%s' "$text" | grep -oE 'https://[^[:space:]]+/pull/[0-9]+' | head -1)
+    [ -z "$url" ] || sheepr_meta_set "$id" pr "$url"
+  fi
+  [ -n "$url" ] || return 1
+
+  if [ -f "$dir/.ci-polled" ]; then
+    polled=$(stat -f %m "$dir/.ci-polled" 2>/dev/null || stat -c %Y "$dir/.ci-polled" 2>/dev/null) || polled=0
+    [ $(( $(sheepr_now) - polled )) -ge "$SHEEPR_CI_POLL" ] || return 1
+  fi
+  touch "$dir/.ci-polled"
+
+  out=$(task_ci "$url") || { triage "$id" "CI unreadable for $url"; return 1; }
+  IFS=$'\t' read -r verdict sha name link run <<<"$out"
+  case "$verdict" in
+    passed)
+      sig="ci:$sha:passed"
+      reason="ci-passed: $id ${sha:0:7}" ;;
+    failed|starved)
+      sig="ci:$sha:$verdict:$link"
+      reason="ci-failed: $id $(excerpt "$name") $link"
+      [ "$verdict" = failed ] || reason="$reason runner-starved"
+      [ -z "$run" ] || sheepr_meta_set "$id" ci_run "$run" ;;
+    *)
+      triage "$id" "CI ${verdict:-unknown} at ${sha:0:7}"
+      return 1 ;;
+  esac
+  [ "$(cat "$dir/.ci-woke" 2>/dev/null)" = "$sig" ] && return 1
+  printf '%s\t%s' "$sig" "$reason"
+  return 0
+}
+
 # --- the review ---------------------------------------------------------------
 
 # A short fingerprint of what the reviewer pane shows, for evidence of life.
@@ -397,7 +457,10 @@ inspect_task() {  # <task-id>
     question) printf '%s\t%s' "q:$key:$text" "question: $id - $(excerpt "${key}: $text")"; return 0 ;;
     blocked)  printf '%s\t%s' "b:$key:$text" "blocked: $id - $(excerpt "$text")"; return 0 ;;
     done)
-      [ "$(cat "$dir/.done-woke" 2>/dev/null)" = "d:$text" ] && return 1
+      if [ "$(cat "$dir/.done-woke" 2>/dev/null)" = "d:$text" ]; then
+        inspect_ci "$id" "$dir" "$text"
+        return $?
+      fi
       printf '%s\t%s' "d:$text" "done: $id - $(excerpt "$text")"; return 0 ;;
     failed)   printf '%s\t%s' "f:$text" "failed: $id - $(excerpt "$text")"; return 0 ;;
   esac
@@ -499,6 +562,7 @@ commit_wake() {  # <task-id> <signature> <reason>
     rv-over:*|rv-warning:*|rv-budget-bad:*) printf '%s' "$2" >"$(sheepr_task_dir "$1")/.review-budget-woke" ;;
     d:*) printf '%s' "$2" >"$(sheepr_task_dir "$1")/.done-woke" ;;
     pv:*) printf '%s' "$2" >"$(sheepr_task_dir "$1")/.pv-woke" ;;
+    ci:*) printf '%s' "$2" >"$(sheepr_task_dir "$1")/.ci-woke" ;;
   esac
   mkdir -p "$(dirname "$SHEEPR_WAKES")"
   printf '%s|%s|%s\n' "$(sheepr_now)" "$1" "$3" >>"$SHEEPR_WAKES"

@@ -249,4 +249,67 @@ printf 'plan_approved=5\n' >>"$d/meta"
 printf 'resolved|3|plan|approved\nworking|4||building\n' >>"$d/status"
 is "$(verdict t-plan)" '' 'an approved plan is no longer checked'
 
+# --- CI ---------------------------------------------------------------------------
+#
+# After a pr or stack task's done has woken, its PR's CI wakes once per head
+# and failing job; pending is quiet; nothing is read before the done wakes.
+
+SHEEPR_CI_POLL=0
+CI_ANSWER=''
+# inspect_task runs in a subshell, so the calls are counted in a file.
+CI_CALLS="$SHEEPR_HOME/ci-calls"
+: >"$CI_CALLS"
+# shellcheck disable=SC2317
+task_ci() { printf '%s\n' "$1" >>"$CI_CALLS"; printf '%s\n' "$CI_ANSWER"; [ -n "$CI_ANSWER" ]; }
+
+d=$(mktask t-ci)
+printf 'delivery=pr\n' >>"$d/meta"
+printf 'done|5||PR is up https://github.com/o/r/pull/9 gate: ok\n' >"$d/status"
+CI_ANSWER=$'passed\tabc1234567'
+is "$(verdict t-ci)" 'd:PR is up https://github.com/o/r/pull/9 gate: ok' 'the done wakes first'
+is "$(grep -c '' "$CI_CALLS")" '0' 'and CI is not read before it has woken'
+commit_wake t-ci "d:PR is up https://github.com/o/r/pull/9 gate: ok" x
+
+CI_ANSWER=$'pending\tabc1234567'
+is "$(verdict t-ci)" '' 'pending CI is quiet'
+is "$(grep '^pr=' "$d/meta")" 'pr=https://github.com/o/r/pull/9' 'a pr task records the PR from its done line'
+
+CI_ANSWER=$'passed\tabc1234567'
+is "$(verdict t-ci)" 'ci:abc1234567:passed' 'passing CI wakes'
+is "$(reason_of t-ci)" 'ci-passed: t-ci abc1234' 'with the short head'
+commit_wake t-ci ci:abc1234567:passed x
+is "$(verdict t-ci)" '' 'and only once for that head'
+
+CI_ANSWER=$'failed\tdef0000000\tgo test\thttps://github.com/o/r/actions/runs/77/job/88\t77'
+is "$(verdict t-ci)" 'ci:def0000000:failed:https://github.com/o/r/actions/runs/77/job/88' 'a new head re-arms it, and a failure wakes'
+is "$(reason_of t-ci)" 'ci-failed: t-ci go test https://github.com/o/r/actions/runs/77/job/88' 'naming the check and its link'
+is "$(grep '^ci_run=' "$d/meta")" 'ci_run=77' 'and recording the run'
+commit_wake t-ci "$(verdict t-ci)" x
+printf 'question|6|k|unrelated?\nresolved|7|k|fine\ndone|8||PR is up https://github.com/o/r/pull/9 gate: ok\n' >>"$d/status"
+printf 'd:PR is up https://github.com/o/r/pull/9 gate: ok' >"$d/.done-woke"
+printf 'q:k:unrelated?' >"$d/.woke"
+is "$(verdict t-ci)" '' 'a failure already woken does not come round again after another wake'
+
+CI_ANSWER=$'starved\tdef0000000\tbuild\thttps://github.com/o/r/actions/runs/78/job/90\t78'
+case "$(reason_of t-ci)" in *' runner-starved') ok 'a rerun that is starved wakes again, marked runner-starved' ;;
+  *) fail 'a rerun that is starved wakes again, marked runner-starved' "got: $(reason_of t-ci)" ;; esac
+
+CI_ANSWER=''
+is "$(verdict t-ci)" '' 'CI gh cannot read is quiet'
+
+SHEEPR_CI_POLL=3600
+calls=$(grep -c '' "$CI_CALLS")
+CI_ANSWER=$'passed\tfff0000000'
+is "$(verdict t-ci)" '' 'CI is read at most once per poll interval'
+is "$(grep -c '' "$CI_CALLS")" "$calls" 'and gh is not called inside it'
+SHEEPR_CI_POLL=0
+
+d=$(mktask t-ci-local)
+printf 'delivery=local\npr=https://github.com/o/r/pull/3\n' >>"$d/meta"
+printf 'done|5||committed\n' >"$d/status"
+printf 'd:committed' >"$d/.done-woke"
+calls=$(grep -c '' "$CI_CALLS")
+is "$(verdict t-ci-local)" '' 'a local task is never polled'
+is "$(grep -c '' "$CI_CALLS")" "$calls" 'and CI is not read for it'
+
 finish

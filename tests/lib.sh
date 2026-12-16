@@ -105,6 +105,29 @@ flock_doc() {  # <row-json>...
   }' >"$FAKE_FLOCK_JSON"
 }
 
+# --- fake gh ------------------------------------------------------------------
+#
+# Put tests/fake-gh first on PATH, with a fresh answer directory. See the
+# fake's header for how answers are chosen. gh_answer writes one.
+
+use_fake_gh() {
+  FAKE_GH_DIR="$SHEEPR_HOME/fake-gh"
+  mkdir -p "$FAKE_GH_DIR"
+  : >"$FAKE_GH_DIR/calls"
+  PATH="$SHEEPR_ROOT/tests/fake-gh:$PATH"
+  export FAKE_GH_DIR PATH
+}
+
+gh_answer() {  # <key> <stdout> [rc] [n]
+  printf '%s\n' "$2" >"$FAKE_GH_DIR/$1.out${4:+.$4}"
+  if [ -n "${3:-}" ]; then printf '%s' "$3" >"$FAKE_GH_DIR/$1.rc"; else rm -f "$FAKE_GH_DIR/$1.rc"; fi
+}
+
+# Forget every answer and call, between cases.
+gh_reset() {
+  rm -rf "${FAKE_GH_DIR:?}"; mkdir -p "$FAKE_GH_DIR"; : >"$FAKE_GH_DIR/calls"
+}
+
 # Run a command under a wall-clock bound and print what it printed. There is
 # no `timeout` binary on macOS, so the bound is enforced here. Returns 124 when
 # the command was still running at the bound: a test for a hang must fail, not

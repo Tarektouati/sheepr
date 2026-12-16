@@ -111,6 +111,8 @@ set -uo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/sheepr-status.sh"
 # shellcheck source=bin/sheepr-flock.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/sheepr-flock.sh"
+# shellcheck source=bin/sheepr-gh.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/sheepr-gh.sh"
 
 # How much scrollback collect reads. A review is far shorter; the margin is
 # for a reviewer that read many files on the way.
@@ -189,8 +191,8 @@ cmd_start() {
         fi
       fi
       [ -n "$target" ] || die "refusing to review $id: delivery is pr but no pull request URL is in its done line or in flock"
-      sheepr_require_tools gh
-      head=$(gh pr view "$target" --json headRefOid -q .headRefOid 2>/dev/null) || head=''
+      sheepr_gh_require
+      head=$(sheepr_gh_pr_head "$target") || head=''
       [ -n "$head" ] || die "refusing to review $id: gh could not read the head commit of $target"
       ;;
     branch|local)
@@ -474,9 +476,9 @@ cmd_post() {
       '($s | split(",") | map(tonumber)) as $want | map(select(.n as $n | $want | index($n)))')
   fi
 
-  sheepr_require_tools gh jq
+  sheepr_gh_require
   local R="$owner/$repo" pr me diff anchors existing bodies
-  pr=$(gh pr view "$num" -R "$R" --json headRefOid,author 2>/dev/null) \
+  pr=$(sheepr_gh_pr_view "$num" "$R" headRefOid,author) \
     || die "gh could not read $url"
   local was now
   was=$(sheepr_meta_get "$id" review_head) || was=''
@@ -484,15 +486,15 @@ cmd_post() {
   [ -n "$was" ] || die "refusing to post for $id: meta records no review_head, so the findings cannot be proved to match the PR's lines"
   [ "$was" = "$now" ] \
     || die "refusing to post for $id: the head of $url moved from $was to ${now:-unknown} since the review, so its lines may have moved; re-run the review or abandon it"
-  me=$(gh api user -q .login 2>/dev/null) || die "gh could not tell who you are"
-  diff=$(gh pr diff "$num" -R "$R" 2>/dev/null) || die "gh could not read the diff of $url"
+  me=$(sheepr_gh_user) || die "gh could not tell who you are"
+  diff=$(sheepr_gh_pr_diff "$num" "$R") || die "gh could not read the diff of $url"
   anchors=$(printf '%s\n' "$diff" | anchorable_lines | jq -R -s -c \
     '[split("\n")[] | select(length > 0) | split("\t") | {path: .[0], side: .[1], line: (.[2] | tonumber)}]')
-  existing=$(gh api "repos/$R/pulls/$num/comments" --paginate \
-    --jq "[.[] | select(.user.login == \"$me\") | {path, side, line: (.line // .original_line), body}]" 2>/dev/null) \
+  existing=$(sheepr_gh_api_paginate "repos/$R/pulls/$num/comments" \
+    "[.[] | select(.user.login == \"$me\") | {path, side, line: (.line // .original_line), body}]") \
     || die "gh could not read your existing comments on $url"
-  bodies=$(gh api "repos/$R/pulls/$num/reviews" --paginate \
-    --jq "[.[] | select(.user.login == \"$me\") | .body]" 2>/dev/null) \
+  bodies=$(sheepr_gh_api_paginate "repos/$R/pulls/$num/reviews" \
+    "[.[] | select(.user.login == \"$me\") | .body]") \
     || die "gh could not read your existing reviews on $url"
   # --paginate prints one array per page.
   existing=$(printf '%s\n' "$existing" | jq -s -c 'add // []')
@@ -564,7 +566,7 @@ cmd_post() {
   local payload resp out
   payload=$(mktemp "${TMPDIR:-/tmp}/sheepr-review-XXXXXX") || die "could not write the review payload"
   printf '%s' "$plan" | jq '.review' >"$payload"
-  if ! resp=$(gh api "repos/$R/pulls/$num/reviews" -X POST --input "$payload" 2>&1); then
+  if ! resp=$(sheepr_gh_post_review "$R" "$num" "$payload"); then
     local why
     why=$(gh_error "$resp")
     if [ "$(jq -r .event "$payload")" = APPROVE ] && approval_refused "$why"; then
@@ -572,7 +574,7 @@ cmd_post() {
         | .body = ((.body | split("\n")) as $l
                    | ([$l[0], "", "Approval was not possible (\($w)). LGTM: no blocking issues found."] + $l[1:])
                    | join("\n"))' "$payload" >"$payload.c" && mv -f "$payload.c" "$payload"
-      if ! resp=$(gh api "repos/$R/pulls/$num/reviews" -X POST --input "$payload" 2>&1); then
+      if ! resp=$(sheepr_gh_post_review "$R" "$num" "$payload"); then
         rm -f "$payload"
         die "GitHub refused the approval ($why) and then the comment fallback; nothing was posted: $(printf '%s' "$resp" | head -3)"
       fi

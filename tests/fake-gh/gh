@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# tests/fake-gh/gh - a stand-in for the gh CLI, put on PATH by use_fake_gh.
+#
+# Every call appends its arguments, space separated, to $FAKE_GH_DIR/calls.
+# The answer is chosen by a key made of the first two arguments joined by
+# `-`, with `/` turned into `_` (`pr view` -> pr-view, `api repos/o/r/x` ->
+# api-repos_o_r_x). For the n-th call with that key the fake prints
+# $FAKE_GH_DIR/<key>.out.<n> if it exists, else <key>.out; prints
+# <key>.err to stderr; and exits with the number in <key>.rc (default 0).
+# A key with no files at all prints nothing and exits 0.
+#
+# This file exists so sheepr's handling of gh is tested, not GitHub's.
+
+set -u
+d=${FAKE_GH_DIR:?FAKE_GH_DIR is not set}
+printf '%s\n' "$*" >>"$d/calls"
+key="${1:-}-${2:-}"
+key=${key//\//_}
+n=$(( $(cat "$d/$key.count" 2>/dev/null || echo 0) + 1 ))
+printf '%s' "$n" >"$d/$key.count"
+if [ -f "$d/$key.out.$n" ]; then cat "$d/$key.out.$n"
+elif [ -f "$d/$key.out" ]; then cat "$d/$key.out"
+fi
+[ -f "$d/$key.err" ] && cat "$d/$key.err" >&2
+exit "$(cat "$d/$key.rc" 2>/dev/null || echo 0)"

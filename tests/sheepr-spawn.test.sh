@@ -235,6 +235,36 @@ case "$out" in *'{{thing}}'*) ok 'and the refusal names the placeholder' ;;
   *) fail 'and the refusal names the placeholder' "got: $out" ;; esac
 [ -e "$SHEEPR_HOME/tasks/ph" ] && fail 'a refused brief claims no id' || ok 'a refused brief claims no id'
 
+# --- the gate ----------------------------------------------------------------------
+#
+# The brief names the repository's gate, or says there is none; meta records
+# which. A broken gates file refuses before an id is claimed.
+
+export SHEEPR_GATES="$SHEEPR_HOME/gates"
+printf 'g-repo | */repo | test -f a.txt | cat\n' >"$SHEEPR_GATES"
+printf 'gated work\n' >"$SHEEPR_HOME/gated.md"
+out=$(run_bounded 10 stub_spawn gated "$SHEEPR_HOME/gated.md"); rc=$?
+is "$rc" '0' 'a spawn into a repository with a gate succeeds'
+grep -qF '    test -f a.txt | cat' "$STUB/wt-sheepr-gated/brief.md" \
+  && ok 'the brief carries the gate command' \
+  || fail 'the brief carries the gate command' "$(cat "$STUB/wt-sheepr-gated/brief.md")"
+grep -qF 'gate: ok' "$STUB/wt-sheepr-gated/brief.md" && ok 'and asks for gate: ok in the done line' \
+  || fail 'and asks for gate: ok in the done line'
+is "$(grep '^gate=' "$SHEEPR_HOME/tasks/gated/meta")" 'gate=g-repo' 'meta records the gate'
+
+: >"$SHEEPR_GATES"
+out=$(run_bounded 10 stub_spawn ungated "$SHEEPR_HOME/gated.md"); rc=$?
+is "$rc" '0' 'a repository with no gate is not refused'
+grep -qF 'No gate is configured' "$STUB/wt-sheepr-ungated/brief.md" \
+  && ok 'and the brief says no gate is configured' || fail 'and the brief says no gate is configured'
+is "$(grep '^gate=' "$SHEEPR_HOME/tasks/ungated/meta")" 'gate=none' 'and meta records gate=none'
+
+printf 'broken line\n' >"$SHEEPR_GATES"
+out=$(run_bounded 10 stub_spawn brokengate "$SHEEPR_HOME/gated.md"); rc=$?
+is "$rc" '1' 'a malformed gates file refuses the spawn'
+[ -e "$SHEEPR_HOME/tasks/brokengate" ] && fail 'and claims no id' || ok 'and claims no id'
+rm -f "$SHEEPR_GATES"; unset SHEEPR_GATES
+
 leftover=$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'sheepr-brief-*' -newer "$REPO/a.txt" 2>/dev/null | head -3)
 is "$leftover" '' 'no brief snapshot is left behind in the temp directory'
 

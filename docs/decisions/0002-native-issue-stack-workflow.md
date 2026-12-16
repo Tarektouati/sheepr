@@ -1,7 +1,8 @@
 # 0002 - The issue, plan, stack, review and CI loop, made native
 
-Status: accepted, not built.
+Status: accepted, built.
 Date: 2026-12-16.
+Built: 2026-12-16.
 
 ## Why
 
@@ -43,7 +44,7 @@ whole loop.
 | Fixes in a stack | One `git commit --fixup` per finding; `stack squash` autosquashes, checks the tree is unchanged, reruns the gate and restacks later tasks; `stack push` is an atomic force-with-lease against the recorded `pushed_head`, printed without `--yes` | A worker rewriting history under a stack breaks every task above it |
 | Conflicts | `stack` aborts the rebase and reopens the owning worker with a resolve-conflicts brief | The supervisor never edits project code, and a conflict is code |
 | gh | `bin/sheepr-gh.sh` is the only file that runs `gh`; the review's calls move into it; git stays direct | One seam to fake, like the herdr and flock adapters |
-| CI | The watcher polls the PR of every `stack` or `pr` task once its done has woken, at most once per `SHEEPR_CI_POLL`, and wakes `ci-passed:` or `ci-failed:` once per head sha | Zero token cost while waiting; a new push re-arms by itself, so no `ci_head` is kept |
+| CI | The watcher polls the PR of every `stack` or `pr` task once its done has woken, at most once per `SHEEPR_CI_POLL`, and wakes `ci-passed:` or `ci-failed:` once per head sha and failing job | Zero token cost while waiting; a new push or a rerun re-arms by itself, so no `ci_head` is kept |
 | Runner starvation | A failed check with no runner (startup failure, or cancelled with no steps) wakes `ci-failed: … runner-starved` | The fix is a rerun (`sheepr-gh.sh rerun-failed`), not a reopen |
 | Land | `stack land` tears down each merged task bottom up, then pulls the base with `--ff-only` only when the checkout is on it and clean | Teardown keeps its proof; a dirty or moved checkout is the captain's |
 

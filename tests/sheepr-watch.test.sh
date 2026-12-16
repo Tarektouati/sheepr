@@ -160,7 +160,8 @@ is "$(cat "$d/.woke")" "$before" 'find_wake leaves .woke alone'
 is "$(grep -c '' "$SHEEPR_WAKES")" '2' 'find_wake leaves the wake queue alone'
 
 rm -rf "$ISOLATED"
-SHEEPR_HOME=$OLD_HOME
+SHEEPR_HOME=$OLD_HOME; SHEEPR_TASKS="$SHEEPR_HOME/tasks"; SHEEPR_WAKES="$SHEEPR_TASKS/.wakes"
+TRIAGE="$SHEEPR_TASKS/.watch-triage.log"
 
 # --- TERM stops the watcher, and the lock goes with it ----------------------
 #
@@ -212,5 +213,40 @@ STUB_EOF
 
   rm -rf "$STUB" "$TERM_HOME"
 fi
+
+# --- the plan phase ------------------------------------------------------------
+#
+# A worker in its plan phase that commits or changes anything wakes once per
+# HEAD; plan.md and brief.md are excluded and do not count; an approved plan
+# is no longer checked.
+
+GIT="git -c user.email=t@x -c user.name=test -c commit.gpgsign=false -c init.defaultBranch=main"
+d=$(mktask t-plan)
+rm -rf "$d/wt"
+( $GIT init -q -b main "$d/wt" && cd "$d/wt" && printf 'x\n' >a.txt && $GIT add -A && $GIT commit -qm init ) >/dev/null 2>&1
+printf '/brief.md\n/plan.md\n' >>"$d/wt/.git/info/exclude"
+printf 'plan=1\nspawn_head=%s\n' "$(git -C "$d/wt" rev-parse HEAD)" >>"$d/meta"
+printf 'working|1||reading\n' >"$d/status"
+STUB_STATE=working
+: >"$d/wt/plan.md"; : >"$d/wt/brief.md"
+is "$(verdict t-plan)" '' 'a worker writing only plan.md is not a violation'
+
+printf 'y\n' >"$d/wt/new.txt"
+is "$(verdict t-plan)" "pv:$(git -C "$d/wt" rev-parse HEAD)" 'an untracked file during the plan phase wakes'
+case "$(reason_of t-plan)" in 'blocked: t-plan - plan-violation: 0 commit(s), 1 change(s)'*) ok 'and the reason counts it' ;;
+  *) fail 'and the reason counts it' "got: $(reason_of t-plan)" ;; esac
+commit_wake t-plan "$(verdict t-plan)" x
+is "$(verdict t-plan)" '' 'a violation already woken for is not woken again'
+
+( cd "$d/wt" && $GIT add new.txt && $GIT commit -qm early ) >/dev/null 2>&1
+is "$(verdict t-plan)" "pv:$(git -C "$d/wt" rev-parse HEAD)" 'a commit during the plan phase wakes again'
+
+printf 'question|2|plan|plan ready in ./plan.md\n' >>"$d/status"
+commit_wake t-plan "$(verdict t-plan)" x
+is "$(verdict t-plan)" 'q:plan:plan ready in ./plan.md' 'once the violation is woken, the plan question still wakes'
+
+printf 'plan_approved=5\n' >>"$d/meta"
+printf 'resolved|3|plan|approved\nworking|4||building\n' >>"$d/status"
+is "$(verdict t-plan)" '' 'an approved plan is no longer checked'
 
 finish

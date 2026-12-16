@@ -61,6 +61,11 @@
 #      spawn) is warned only once it has lasted SHEEPR_STALL seconds. Once
 #      either wake is delivered, the ladder carries on below it, so a later
 #      question or done still wakes.
+#   1b. A plan phase that is not over (meta plan=1, no plan_approved), and
+#      the log is not done or failed: a commit since spawn_head, or any
+#      change `git status` shows (brief.md and plan.md are excluded) wakes
+#      `blocked: <id> - plan-violation ...` once per HEAD. It is remembered
+#      in .pv-woke, so the plan question after it still wakes.
 #   2. Fold the status log. question / blocked / done / failed -> wake.
 #   3. Ask herdr. blocked -> wake. missing -> try label recovery, then wake.
 #      working -> alive, next task.
@@ -252,6 +257,30 @@ inspect_budget() {  # <task-id> <dir> [role]
   return 0
 }
 
+# --- the plan phase -----------------------------------------------------------
+
+# Ladder step 1b. Print "<signature>\t<reason>" and return 0 when a worker
+# in its plan phase has committed or changed anything; return 1 otherwise,
+# and whenever git cannot tell (that is not evidence of a violation).
+inspect_plan() {  # <task-id> <dir>
+  local id=$1 dir=$2 wt start head commits changes sig
+  [ "$(sheepr_meta_get "$id" plan 2>/dev/null)" = 1 ] || return 1
+  [ -z "$(sheepr_meta_get "$id" plan_approved 2>/dev/null)" ] || return 1
+  wt=$(sheepr_meta_get "$id" worktree) || return 1
+  [ -d "$wt" ] || return 1
+  start=$(sheepr_meta_get "$id" spawn_head) || start=''
+  [ -n "$start" ] || { triage "$id" "plan phase, but no spawn_head to check against"; return 1; }
+  head=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || return 1
+  commits=$(git -C "$wt" rev-list --count "$start..HEAD" 2>/dev/null) || commits=0
+  changes=$(git -C "$wt" status --porcelain 2>/dev/null | grep -c '') || changes=0
+  [ "$commits" -gt 0 ] || [ "$changes" -gt 0 ] || return 1
+  sig="pv:$head"
+  [ "$(cat "$dir/.pv-woke" 2>/dev/null)" = "$sig" ] && return 1
+  printf '%s\t%s' "$sig" \
+    "blocked: $id - plan-violation: $commits commit(s), $changes change(s) before the plan was approved"
+  return 0
+}
+
 # --- the review ---------------------------------------------------------------
 
 # A short fingerprint of what the reviewer pane shows, for evidence of life.
@@ -358,7 +387,8 @@ inspect_task() {  # <task-id>
   # 1. the budget. A finished task spends nothing more.
   case "$state" in
     done|failed) ;;
-    *) inspect_budget "$id" "$dir" && return 0 ;;
+    *) inspect_budget "$id" "$dir" && return 0
+       inspect_plan "$id" "$dir" && return 0 ;;
   esac
 
   # 2. the status log is authoritative about what the worker has said. The
@@ -468,6 +498,7 @@ commit_wake() {  # <task-id> <signature> <reason>
     over:*|warning:*|budget-bad:*) printf '%s' "$2" >"$(sheepr_task_dir "$1")/.budget-woke" ;;
     rv-over:*|rv-warning:*|rv-budget-bad:*) printf '%s' "$2" >"$(sheepr_task_dir "$1")/.review-budget-woke" ;;
     d:*) printf '%s' "$2" >"$(sheepr_task_dir "$1")/.done-woke" ;;
+    pv:*) printf '%s' "$2" >"$(sheepr_task_dir "$1")/.pv-woke" ;;
   esac
   mkdir -p "$(dirname "$SHEEPR_WAKES")"
   printf '%s|%s|%s\n' "$(sheepr_now)" "$1" "$3" >>"$SHEEPR_WAKES"
